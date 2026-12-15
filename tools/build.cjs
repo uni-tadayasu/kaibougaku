@@ -1,6 +1,7 @@
 // Run node tools/build.cjs after changing article content. No dependencies required.
 const fs = require('node:fs')
 const path = require('node:path')
+const {createHash} = require('node:crypto')
 const assert = require('node:assert/strict')
 process.chdir(path.join(__dirname,'..'))
 global.window = {atlas:[],guides:[],sources:[]}
@@ -38,6 +39,15 @@ function contents(id){
   <details><summary>参考文献</summary>${list(m.refs.map(url=>`<a href="${esc(url)}" rel="noopener noreferrer">${esc(citations.get(url).title)}</a>`))}</details>
   <h2>${m.group?groups[m.group]:regions[m.region]}の目次</h2>${m.group?groupContents(m.group):regionLink(m.region)}</article>`
 }
+// Use stable per-file URLs so returning readers do not mix stale scripts with a newer UI.
+const assets=new Map()
+function asset(file){
+  if(!assets.has(file)){
+    const version=createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0,12)
+    assets.set(file,file+'?v='+version)
+  }
+  return assets.get(file)
+}
 function html(id){
   const {title,url,tags,ld}=metadata(id)
   const pre=id==='map'?'./':'../'
@@ -62,11 +72,11 @@ function html(id){
   <link rel="manifest" href="${pre}manifest.webmanifest">
   <link rel="sitemap" type="application/xml" href="${pre}sitemap.xml">
   ${!byId.get(id)?.group?`<link rel="preload" href="${pre}atlas.webp" as="image">`:''}
-  <link rel="stylesheet" href="${pre}style.css">
-  <link rel="stylesheet" href="${pre}reading.css">
+  <link rel="stylesheet" href="${pre}${asset("style.css")}">
+  <link rel="stylesheet" href="${pre}${asset("reading.css")}">
   <script type="application/ld+json" id="structured">${ld}</script>
   <script>window.atlas=[];window.sources=[];window.guides=[]</script>
-  ${js.map(f=>`<script src="${pre}${f}.js" defer></script>`).join('\n  ')}
+  ${js.map(f=>`<script src="${pre}${asset(f+".js")}" defer></script>`).join('\n  ')}
 </head>
 <body>
   <a href="#reading" id="skip">本文へ移動</a>
