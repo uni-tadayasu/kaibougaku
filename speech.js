@@ -64,17 +64,56 @@ const rates=[0.65,0.8,0.9,1,1.1,1.25,1.5,1.75,2]
 // Lazy, local fallback. The worker, voice and dictionary are loaded on demand.
 // Keep only the active phrase and its successor, even for a full-book session.
 const localID='kaibo:mei'
+// iPadOS can request a desktop user agent.
+function handheld(){
+  const n=window.navigator||{}
+  return Boolean(n.userAgentData?.mobile||/iPhone|iPad|iPod|Android/i.test(n.userAgent)||
+    (n.maxTouchPoints>1&&/Mac/i.test(n.platform)))
+}
+function audioSession(){
+  let saved=null
+  return {
+    begin(){
+      if(saved)return
+      try{
+        const session=window.navigator?.audioSession
+        if(!session)return
+        const previous=session.type
+        if(previous==='playback')return
+        session.type='playback'
+        saved={session,previous}
+      }catch{} // The API is optional, and may be read-only in an embedded browser.
+    },
+    end(){
+      if(!saved)return
+      const {session,previous}=saved
+      saved=null
+      try{if(session.type==='playback')session.type=previous}catch{}
+    }
+  }
+}
+// On phones, play the actual WAV as media instead of an ambient Web Audio source.
+// Prime this same element inside the tap with 10 ms of silence while the worker loads.
+const primer='data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 function localVoice(){
   const Context=window.AudioContext||window.webkitAudioContext
-  if(!(Context&&window.Worker&&window.WebAssembly&&window.DecompressionStream))return null
+  const mediaSupported=Boolean(window.Audio&&window.Blob&&window.URL?.createObjectURL)
+  if(!((Context||mediaSupported)&&window.Worker&&window.WebAssembly&&window.DecompressionStream))return null
   let audio=null,source=null,worker=null,id=0,version=0
+  let element=null,objectURL=null
   const pending=new Map(),buffers=new Map()
   function cancel(){
     version++
+    if(element){
+      element.onended=element.onerror=null
+      element.pause()
+      if(objectURL){window.URL.revokeObjectURL(objectURL);objectURL=null}
+    }
     if(source){source.onended=null;source.stop();source.disconnect();source=null}
   }
   function release(){
     cancel()
+    if(element){element.removeAttribute('src');element.load();element=null}
     worker?.terminate()
     worker=null
     for(const {reject} of pending.values())reject(new Error('stopped'))
@@ -98,28 +137,54 @@ function localVoice(){
       }
     }
   }
-  function prepare(text,rate){
-    const key=rate+'|'+text
-    let result=buffers.get(key)
-    if(result)return result
+  function prepare(text,rate,media){
+    const key=media+'|'+rate+'|'+text
+    const cached=buffers.get(key)
+    if(cached)return cached
     const ctx=audio
-    result=new Promise((resolve,reject)=>{
+    const result={}
+    result.pending=new Promise((resolve,reject)=>{
       open()
       const seq=++id
       pending.set(seq,{resolve,reject})
       worker.postMessage({id:seq,text,rate})
-    }).then(wave=>ctx.decodeAudioData(wave))
+    }).then(wave=>media?new window.Blob([wave],{type:'audio/wav'}):ctx.decodeAudioData(wave))
+      .then(value=>result.value=value)
     buffers.set(key,result)
     if(buffers.size>2)buffers.delete(buffers.keys().next().value)
-    result.catch(()=>{if(buffers.get(key)===result)buffers.delete(key)})
+    result.pending.catch(()=>{if(buffers.get(key)===result)buffers.delete(key)})
     return result
   }
-  async function play({text,rate,next,start,end}){
+  async function play({text,rate,next,start,end,media,error}){
     cancel()
     const v=version
+    media=mediaSupported&&(media||!Context)
+    if(media){
+      if(!element){
+        element=new window.Audio()
+        element.preload='auto'
+        element.setAttribute('playsinline','')
+        element.src=primer
+        try{element.play()?.catch(()=>{})}catch{}
+      }
+      const item=prepare(text,rate,true)
+      // A second tap after an autoplay denial must call play() synchronously.
+      const clip=item.value||await item.pending
+      if(v!==version)return
+      const player=element
+      objectURL=window.URL.createObjectURL(clip)
+      player.src=objectURL
+      player.onended=()=>{if(v===version&&player.ended)end()}
+      player.onerror=()=>{if(v===version&&player.error)error()}
+      await player.play()
+      if(v!==version)return
+      start(Number.isFinite(player.duration)?player.duration:0)
+      if(next&&v===version)prepare(next,rate,true)
+      return
+    }
     const ctx=audio??=new Context()
     const resume=ctx.state==='running'?Promise.resolve():ctx.resume()
-    const [buffer]=await Promise.all([prepare(text,rate),resume])
+    const [buffer]=await Promise.all([prepare(text,rate,false).pending,resume])
     if(v!==version)return
     const node=source=ctx.createBufferSource()
     node.buffer=buffer
@@ -131,20 +196,22 @@ function localVoice(){
     }
     node.start()
     start(buffer.duration)
-    if(next&&v===version)prepare(next,rate)
+    if(next&&v===version)prepare(next,rate,false)
   }
-  return {cancel,release,play}
+  return {cancel,release,play,mediaSupported}
 }
 function create({receive,read,save}){
   const synth=window.speechSynthesis
   const native=Boolean(synth&&window.SpeechSynthesisUtterance)
   const local=localVoice()
   const available=native||Boolean(local)
+  const session=audioSession()
+  const supportsMedia=Boolean(local?.mediaSupported)
   function voices(){
     try{return native?synth.getVoices().filter(v=>/^ja(?:[-_]|$)/i.test(v.lang)):[]}
     catch{return []}
   }
-  const preferences={rate:1,voice:'',follow:true,refs:false,...read('speech',{})}
+  const preferences={rate:1,voice:'',follow:true,refs:false,media:supportsMedia&&handheld(),...read('speech',{})}
   if(!rates.includes(preferences.rate))preferences.rate=1
   let started=false,localMode=false,loading=false
   let status='idle',request=null,queue=[],at=0,cues=[],position=0,token=0,utterance=null,timer=null,issue=''
@@ -164,12 +231,14 @@ function create({receive,read,save}){
     if(completed&&started)save('resume',null)
     else persist()
     abort()
-    local?.release();started=false;localMode=false
+    local?.release();session.end();started=false;localMode=false
     status='idle';issue='';request=null;queue=[];cues=[];position=at=0
     publish()
   }
   function fail(type){
-    abort();local?.release();status='error'
+    abort()
+    if(type!=='not-allowed')local?.release()
+    session.end();status='error'
     const errors={
       'local-error':'内蔵音声を準備できませんでした。通信状態を確認して再試行するか、設定から端末の音声を選んでください。',
       'not-allowed':'ブラウザで音声再生が許可されていません。再生をもう一度押してください。',
@@ -207,7 +276,9 @@ function create({receive,read,save}){
     const text=cues[position].text,rate=preferences.rate
     const list=voices()
     const selected=list.find(v=>v.voiceURI===preferences.voice)
-    const useLocal=local&&(!native||preferences.voice===localID||localMode||!list.length)
+    const media=supportsMedia&&preferences.media
+    const useLocal=local&&(media||!native||preferences.voice===localID||localMode||!list.length)
+    session.begin()
     status='playing';issue=''
     const watch=(ms,callback)=>{
       clearTimeout(timer)
@@ -231,7 +302,8 @@ function create({receive,read,save}){
       localMode=true;loading=true;publish(true)
       watch(45000,()=>fail('local-error'))
       const next=cues[position+1]?.text
-      local.play({text,rate,next,start:begin,end}).catch(()=>{if(serial===token)fail('local-error')})
+      const error=e=>{if(serial===token)fail(e?.name==='NotAllowedError'?'not-allowed':'local-error')}
+      local.play({text,rate,next,start:begin,end,media,error}).catch(error)
       return
     }
     localMode=false;loading=false;publish(true)
@@ -267,14 +339,14 @@ function create({receive,read,save}){
   }
   function toggle(){
     if(status==='idle')return
-    if(status==='playing'){abort();status='paused';persist();publish()}
+    if(status==='playing'){abort();session.end();status='paused';persist();publish()}
     else{abort();say()}
   }
   function configure(patch){
-    if('voice' in patch)localMode=false
+    if('voice' in patch||'media' in patch)localMode=false
     Object.assign(preferences,patch)
     save('speech',preferences)
-    if(status==='playing'&&('rate' in patch||'voice' in patch)){abort();say()}
+    if(status==='playing'&&('rate' in patch||'voice' in patch||'media' in patch)){abort();say()}
     else if(status!=='idle')publish(patch.follow===true)
   }
   function seek(n){
@@ -289,7 +361,7 @@ function create({receive,read,save}){
     if(status==='playing')say()
     else{persist();publish(true)}
   }
-  return {available,builtIn:local?localID:null,voices,preferences,current,start,stop,toggle,configure,seek,chapter,move:n=>move(n,true)}
+  return {available,supportsMedia,builtIn:local?localID:null,voices,preferences,current,start,stop,toggle,configure,seek,chapter,move:n=>move(n,true)}
 }
 window.spoken={pronounce,markup,script,playlist,create,rates}
 })()

@@ -131,3 +131,8 @@
 }
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
 
+.media-mode{margin-top:14px;padding:5px 12px 10px;border:1px solid var(--line);border-radius:9px}
+.media-mode:has(:checked){border-color:#c3e6df;background:#f2faf8}
+.media-mode .check{font-weight:600}
+.media-mode p{font-size:12px;line-height:1.65;color:#496366;margin-left:27px}
+.sound-input select:disabled{background:#f1f5f4;color:#486361;opacity:1;cursor:default}
