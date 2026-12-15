@@ -104,7 +104,7 @@ const defaultVoices=[
   {lang:'ja_JP',voiceURI:'ja2'},
   {lang:'ja',voiceURI:'ja3',default:true}
 ]
-function setup({store={},voices=defaultVoices,available=true,throws=false}={}){
+function setup({store={},voices=defaultVoices,available=true,throws=false,autoStart=true}={}){
   const events=[],trace=[]
   const synth={
     active:null,cancels:0,resumes:0,paused:false,throws,
@@ -116,7 +116,7 @@ function setup({store={},voices=defaultVoices,available=true,throws=false}={}){
       assert.equal(this.active,null,'no overlapping speech')
       this.active=u
       trace.push(u)
-      u.onstart?.()
+      if(autoStart)u.onstart?.()
     },
     done(){const u=this.active;assert(u,'missing utterance');this.active=null;u.onend()},
     fail(error){const u=this.active;assert(u);this.active=null;u.onerror({error})}
@@ -186,6 +186,47 @@ try{
   const nov=setup({voices:[]});nov.r.start({id});assert.equal(nov.synth.active.lang,'ja-JP');nov.r.stop()
   assert.equal(timers.size,0)
   console.log('Rate, Japanese voice selection, stale callbacks, seek/skip, pause/restart, resume across reload, timeout and unavailable/error paths passed')
+  // Accepting speak() is not evidence that the device has started playing audio.
+  const oldResume={id:'orientation',scope:'book',mode:'full',refs:true,at:90,position:5}
+  for(const failure of ['network','timeout','throws','unsupported']){
+    const {r,synth,store}=setup({
+      store:{resume:structuredClone(oldResume)},autoStart:false,
+      throws:failure==='throws',available:failure!=='unsupported'
+    })
+    const preserved=()=>assert.deepEqual(store.resume,oldResume,failure+' before onstart erased progress')
+    r.start({id,scope:'section',mode:'simple'})
+    preserved()
+    const staleStart=synth.active?.onstart
+    if(failure==='network')synth.fail('network')
+    if(failure==='timeout'){
+      assert.equal(timers.size,1)
+      ;[...timers.values()][0].f()
+    }
+    assert.equal(r.current().status,'error')
+    staleStart?.()
+    preserved()
+    r.chapter(1);preserved()
+    r.seek(2);preserved()
+    r.move(1);preserved()
+    r.stop();preserved()
+    assert.equal(timers.size,0)
+  }
+  {
+    const {r,synth,store}=setup({store:{resume:structuredClone(oldResume)},autoStart:false})
+    r.start({id,scope:'section',mode:'simple'})
+    synth.fail('audio-busy')
+    r.chapter(1);r.seek(2);r.toggle()
+    assert.deepEqual(store.resume,oldResume)
+    synth.active.onstart()
+    const current={id,scope:'section',mode:'simple',refs:false,at:1,position:2}
+    for(const [key,value] of Object.entries(current))assert.equal(store.resume[key],value)
+    const saved=structuredClone(store.resume)
+    r.start({id:'orientation',scope:'one'})
+    synth.fail('network');r.stop()
+    assert.deepEqual(store.resume,saved,'a new session needs its own successful start')
+    assert.equal(timers.size,0)
+  }
+  console.log('Resume protected before first playback and replaced only after successful retry')
   for(const mode of ['full','simple','refs']){
     const {r,synth,store}=setup()
     r.start({id,scope:'book',mode:mode==='simple'?'simple':'full',refs:mode==='refs'})

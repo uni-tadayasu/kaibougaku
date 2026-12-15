@@ -370,7 +370,8 @@ function about(){
     <h3>人体図と本文の使い方</h3><p>人体図は部位を選ぶためのAI生成イラストです。細部は簡略化されており、印は施術点や筋の正確な位置を示すものではありません。筋の深さや付着部には個人差があります。本文末の参考文献で原資料を確認できます。</p>
     <h3>安全のために</h3><p>学習用の資料であり、医療専門職による監修や個別の診断は行っていません。症状の原因や刺激の適否は、本文や触察だけでは判断できません。</p>
     ${guideJump('safety')}${guideJump('consent')}
-    <h3>音声で学ぶ</h3><p>「全文を聞く」は筋肉の全タブの解説や各章の本文を読みます。読み上げ設定から要約、章単位、全書の連続再生、参考文献の有無を選べます。読み上げには端末やブラウザの日本語音声と用語辞書を使います。専門用語や英語名の発音は音声によって異なります。</p>
+    <h3>音声で学ぶ</h3><p>「全文を聞く」は筋肉の全タブの解説や各章の本文を読みます。読み上げ設定から要約、章単位、全書の連続再生、参考文献の有無を選べます。読み上げには専門用語の読み方を登録した辞書を使います。専門用語や英語名の発音は音声によって異なります。</p>
+    <h3>内蔵音声</h3><p>読み上げ設定で「内蔵音声・Mei」を選ぶと、端末内で日本語の音声を作ります。最初に約1.8 MBの音声データと辞書を読み込みます。対応ブラウザで利用できます。</p><p class="small-print">Open JTalk ／ HTS Voice “Mei” by MMDAgent Project Team © 2009–2013 Nagoya Institute of Technology （<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener noreferrer">CC BY 3.0</a>）<br><a href="${root}voice/credits.txt" target="_blank" rel="noopener noreferrer">音声エンジン・辞書のライセンス一覧</a></p>
     <h3>設定としおり</h3><p>しおり、文字サイズ、読み上げの設定と再生位置はお使いのブラウザに保存します。閲覧データを消去すると初期状態に戻ります。</p><p class="small-print">© KASAI SOLUTIONS</p></div>`,'about-modal')
 }
 function toggle(id){
@@ -509,7 +510,8 @@ function rateOptions(){
   return spoken.rates.map(n=>`<option value="${n}" ${n===reader.preferences.rate?'selected':''}>${n}倍</option>`).join('')
 }
 function voiceOptions(){
-  return '<option value="">日本語・自動選択</option>'+reader.voices().map(v=>`<option value="${esc(v.voiceURI)}" ${v.voiceURI===reader.preferences.voice?'selected':''}>${esc(v.name)}</option>`).join('')
+  const internal=reader.builtIn?`<option value="${reader.builtIn}" ${reader.preferences.voice===reader.builtIn?'selected':''}>内蔵音声・Mei</option>`:''
+  return '<option value="">日本語・自動選択</option>'+internal+reader.voices().map(v=>`<option value="${esc(v.voiceURI)}" ${v.voiceURI===reader.preferences.voice?'selected':''}>${esc(v.name)}</option>`).join('')
 }
 function audioSettings(){
   const now=reader.current()
@@ -521,8 +523,9 @@ function audioSettings(){
   const pos=book.all.indexOf(m)
   const plan={one:'この記事のみ',section:group+'を最初から（'+spoken.playlist(m.id,'section').length+'項目）',onward:'ここから最後まで（'+(book.all.length-pos)+'項目）',book:'全書を最初から（全'+book.all.length+'項目）'}
   const last=prev&&byId.has(prev.id)&&spoken.playlist(prev.id,prev.scope)[prev.at]
-  openDialog('読み上げ設定',`<div id="audio-options" data-id="${m.id}">
-    ${last&&now.status==='idle'?`<button class="resume" data-action="audio-resume">${icon('play',14)}<span>前回の続きから再生<small>${esc(last.name)} ／ ${prev.mode==='full'?'全文':'要約'}</small></span>${icon('right',16)}</button>`:''}
+  const active=now.status!=='idle'
+  const resume=reader.available&&(active||last)
+  openDialog('読み上げ設定',`<div id="audio-options" data-id="${m.id}" data-active="${active}">
     <p class="audio-article">${icon('book',17)}${esc(m.name)}</p>
     <fieldset><legend>読み上げる内容</legend><div class="audio-mode">${['full','simple'].map(mode=>`<label><input type="radio" name="mode" value="${mode}" ${mode===request.mode?'checked':''}><span>${mode==='simple'?'かんたん要約':'全文'}</span></label>`).join('')}</div></fieldset>
     <label class="sound-input">再生範囲<select id="scope">${Object.entries(plan).map(([k,title])=>`<option value="${k}" ${request.scope===k?'selected':''}>${title}</option>`).join('')}</select></label>
@@ -530,26 +533,40 @@ function audioSettings(){
     <label class="sound-input">読み上げ音声<select id="voices">${voiceOptions()}</select></label></div>
     <label class="check"><input type="checkbox" id="follow" ${follow?'checked':''}>読んでいるところまで自動でスクロール</label>
     <label class="check"><input type="checkbox" id="readrefs" ${refs?'checked':''} ${request.mode==='simple'?'disabled':''}>全文に参考文献の題名・出典を含める</label>
-    <p class="small-print">全書は基礎と安全、筋膜、トリガーポイント、筋肉図鑑の順です。音声は端末やブラウザの日本語読み上げ機能を使います。</p>
+    <p class="small-print">全書は基礎と安全、筋膜、トリガーポイント、筋肉図鑑の順です。${reader.builtIn?'自動選択では、端末の日本語音声が使えないときに内蔵音声を使います。初回のみ約1.8 MBを読み込みます。':'音声は端末やブラウザの日本語読み上げ機能を使います。'}</p>
     ${reader.available?'':'<p class="voice-error">この環境では音声読み上げが利用できません。</p>'}
-    <button class="start-audio" data-action="audio-start" ${reader.available?'':'disabled'}>${icon('play',18)}${now.status!=='idle'?'選んだ範囲の先頭から再生':'読み上げを開始'}</button>
+    ${resume?`<button class="resume" data-action="audio-resume">${icon('play',14)}<span>${active?'現在の文から再開':'前回の続きから再生'}
+      ${active?'':`<small>${esc(last.name)} ／ ${prev.mode==='full'?'全文':'要約'}</small>`}
+      <small>速度・音声・自動スクロールのみ反映</small></span>${icon('right',16)}</button>`:''}
+    <button class="start-audio" data-action="audio-start" ${reader.available?'':'disabled'}>${icon('play',18)}${resume?'選んだ範囲の先頭から再生':'読み上げを開始'}</button>
   </div>`,'audio-settings')
+}
+function playbackOptions(){
+  return {rate:Number($('#speed').value),voice:$('#voices').value,follow:$('#follow').checked}
 }
 function startSettings(){
   const id=$('#audio-options').dataset.id
   const mode=$('input[name=mode]:checked').value
   const scope=$('#scope').value
   if(reader.current().status!=='idle')reader.stop()
-  reader.configure({rate:Number($('#speed').value),voice:$('#voices').value,follow:$('#follow').checked,refs:$('#readrefs').checked})
+  reader.configure({...playbackOptions(),refs:$('#readrefs').checked})
   modal.close()
   reader.start({id,scope,mode})
 }
 function resumeLast(){
-  const latest=read('resume',null)
+  // Playback may have advanced since the settings dialog was opened.
+  const current=reader.current()
+  const latest=$('#audio-options').dataset.active==='true'
+    ?current.request&&{...current.request,at:current.at,position:current.position}
+    :read('resume',null)
+  const options=playbackOptions()
   modal.close()
-  if(latest&&byId.has(latest.id))reader.start(latest)
+  if(!latest||!byId.has(latest.id))return notice('再開できる読み上げ位置がありません。')
+  if(current.status!=='idle')reader.stop()
+  reader.configure(options)
+  reader.start(latest)
 }
-if(reader.available)window.speechSynthesis.addEventListener?.('voiceschanged',()=>{
+if(reader.available)window.speechSynthesis?.addEventListener?.('voiceschanged',()=>{
   const select=$('#voices')
   if(modal.open&&select){const prev=select.value;select.innerHTML=voiceOptions();if(prev)select.value=prev}
 })
@@ -616,8 +633,10 @@ function updatePlayer(s,move){
   if(!$('#seek'))buildDock()
   const {m,at,total,position,cue,length,status,request}=s
   const active=status==='playing'
-  const line=status==='error'?'再生できません':status==='paused'?'一時停止中':request.mode==='simple'?'要約':cue.label||'全文'
+  const line=status==='error'?'再生できません':status==='paused'?'一時停止中':s.loading?'音声を準備中':request.mode==='simple'?'要約':cue.label||'全文'
   $('#track-name').textContent=m.name
+  player.classList.toggle('loading',s.loading)
+  $('#track-name').title=s.localMode?'内蔵音声・Mei':'端末の音声'
   $('#track-place').textContent=`${total>1?(at+1)+' / '+total+'　':''}${line}　${position+1} / ${length}`
   $('.pause-btn').innerHTML=icon(active?'pause':'play',17)
   const label=active?'一時停止':status==='error'?'もう一度再生':'再開'

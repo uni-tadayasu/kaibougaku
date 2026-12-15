@@ -8,7 +8,7 @@ const special=new RegExp(Object.keys(dictionary).sort((a,b)=>b.length-a.length).
 const letters={C:'シー',T:'ティー',S:'エス',L:'エル',V:'ブイ',MP:'エムピー',DIP:'ディーアイピー',PIP:'ピーアイピー',IP:'アイピー',CM:'シーエム',ATP:'エーティーピー',VII:'なな',XI:'じゅういち',XII:'じゅうに'}
 function pronounce(s){
   return s.replace(/119番/g,'いちいちきゅうばん').replace(/(\d+)\/(\d+)/g,'$2ぶんの$1')
-    .replace(/(\d)[〜～–](?=[CTLSV\d])/g,'$1から')
+    .replace(/[〜～]/g,'から').replace(/(\d)[–](?=[CTLSV\d])/g,'$1から')
     .replace(/\b(?:XII|XI|VII|PIP|DIP|IP|MP|CM|ATP)\b|[CTLSV](?=\d)/g,x=>letters[x])
     .replace(special,t=>dictionary[t])
 }
@@ -61,33 +61,117 @@ function playlist(id,scope){
   return [m]
 }
 const rates=[0.65,0.8,0.9,1,1.1,1.25,1.5,1.75,2]
+// Lazy, local fallback. The worker, voice and dictionary are loaded on demand.
+// Keep only the active phrase and its successor, even for a full-book session.
+const localID='kaibo:mei'
+function localVoice(){
+  const Context=window.AudioContext||window.webkitAudioContext
+  if(!(Context&&window.Worker&&window.WebAssembly&&window.DecompressionStream))return null
+  let audio=null,source=null,worker=null,id=0,version=0
+  const pending=new Map(),buffers=new Map()
+  function cancel(){
+    version++
+    if(source){source.onended=null;source.stop();source.disconnect();source=null}
+  }
+  function release(){
+    cancel()
+    worker?.terminate()
+    worker=null
+    for(const {reject} of pending.values())reject(new Error('stopped'))
+    pending.clear();buffers.clear()
+    if(audio){audio.close().catch(()=>{});audio=null}
+  }
+  function open(){
+    if(!worker){
+      worker=new window.Worker(new URL('voice/worker.js',book.root))
+      worker.onmessage=({data})=>{
+        const waiting=pending.get(data.id)
+        if(!waiting)return
+        pending.delete(data.id)
+        if(data.error)waiting.reject(new Error(data.error))
+        else waiting.resolve(data.wave)
+      }
+      worker.onerror=()=>{
+        worker?.terminate();worker=null
+        for(const {reject} of pending.values())reject(new Error('worker failed'))
+        pending.clear();buffers.clear()
+      }
+    }
+  }
+  function prepare(text,rate){
+    const key=rate+'|'+text
+    let result=buffers.get(key)
+    if(result)return result
+    const ctx=audio
+    result=new Promise((resolve,reject)=>{
+      open()
+      const seq=++id
+      pending.set(seq,{resolve,reject})
+      worker.postMessage({id:seq,text,rate})
+    }).then(wave=>ctx.decodeAudioData(wave))
+    buffers.set(key,result)
+    if(buffers.size>2)buffers.delete(buffers.keys().next().value)
+    result.catch(()=>{if(buffers.get(key)===result)buffers.delete(key)})
+    return result
+  }
+  async function play({text,rate,next,start,end}){
+    cancel()
+    const v=version
+    const ctx=audio??=new Context()
+    const resume=ctx.state==='running'?Promise.resolve():ctx.resume()
+    const [buffer]=await Promise.all([prepare(text,rate),resume])
+    if(v!==version)return
+    const node=source=ctx.createBufferSource()
+    node.buffer=buffer
+    node.connect(ctx.destination)
+    node.onended=()=>{
+      node.disconnect()
+      if(v!==version)return
+      source=null;end()
+    }
+    node.start()
+    start(buffer.duration)
+    if(next&&v===version)prepare(next,rate)
+  }
+  return {cancel,release,play}
+}
 function create({receive,read,save}){
   const synth=window.speechSynthesis
-  const available=Boolean(synth&&window.SpeechSynthesisUtterance)
-  const voices=()=>available?synth.getVoices().filter(v=>/^ja(?:[-_]|$)/i.test(v.lang)):[]
+  const native=Boolean(synth&&window.SpeechSynthesisUtterance)
+  const local=localVoice()
+  const available=native||Boolean(local)
+  function voices(){
+    try{return native?synth.getVoices().filter(v=>/^ja(?:[-_]|$)/i.test(v.lang)):[]}
+    catch{return []}
+  }
   const preferences={rate:1,voice:'',follow:true,refs:false,...read('speech',{})}
   if(!rates.includes(preferences.rate))preferences.rate=1
+  let started=false,localMode=false,loading=false
   let status='idle',request=null,queue=[],at=0,cues=[],position=0,token=0,utterance=null,timer=null,issue=''
-  const current=()=>({status,request,m:queue[at],at,position,cue:cues[position],total:queue.length,length:cues.length,issue})
+  const current=()=>({status,request,localMode,loading,m:queue[at],at,position,cue:cues[position],total:queue.length,length:cues.length,issue})
   const publish=(move=false)=>receive(current(),move)
-  const persist=()=>{if(request)save('resume',{...request,at,position})}
+  const persist=()=>{if(started&&request)save('resume',{...request,at,position})}
   function abort(){
     token++
     clearTimeout(timer)
     if(utterance){utterance.onstart=utterance.onend=utterance.onerror=null;utterance=null}
-    if(available)synth.cancel()
+    loading=false
+    local?.cancel()
+    if(native)try{synth.cancel()}catch{}
   }
   function stop(completed=false){
     if(status==='idle')return
-    if(completed)save('resume',null)
+    if(completed&&started)save('resume',null)
     else persist()
     abort()
+    local?.release();started=false;localMode=false
     status='idle';issue='';request=null;queue=[];cues=[];position=at=0
     publish()
   }
   function fail(type){
-    abort();status='error'
+    abort();local?.release();status='error'
     const errors={
+      'local-error':'内蔵音声を準備できませんでした。通信状態を確認して再試行するか、設定から端末の音声を選んでください。',
       'not-allowed':'ブラウザで音声再生が許可されていません。再生をもう一度押してください。',
       'network':'音声の取得に失敗しました。接続を確認するか、端末内の音声を選択してください。',
       'voice-unavailable':'選択した音声が見つかりません。設定から「日本語・自動選択」を選び直してください。',
@@ -120,34 +204,62 @@ function create({receive,read,save}){
     if(!available)return fail('unsupported')
     clearTimeout(timer)
     const serial=++token
+    const text=cues[position].text,rate=preferences.rate
+    const list=voices()
+    const selected=list.find(v=>v.voiceURI===preferences.voice)
+    const useLocal=local&&(!native||preferences.voice===localID||localMode||!list.length)
     status='playing';issue=''
-    persist();publish(true)
+    const watch=(ms,callback)=>{
+      clearTimeout(timer)
+      timer=setTimeout(()=>{if(serial===token)callback()},ms)
+    }
+    function begin(duration){
+      if(serial!==token)return
+      started=true
+      persist()
+      if(loading){loading=false;publish()}
+      watch(duration?duration*1000+10000:Math.max(42000,text.length*850/rate),()=>fail('timeout'))
+    }
+    function end(){
+      if(serial!==token)return
+      clearTimeout(timer);utterance=null
+      // A few browser voices only signal completion.
+      started=true
+      move(1)
+    }
+    if(useLocal){
+      localMode=true;loading=true;publish(true)
+      watch(45000,()=>fail('local-error'))
+      const next=cues[position+1]?.text
+      local.play({text,rate,next,start:begin,end}).catch(()=>{if(serial===token)fail('local-error')})
+      return
+    }
+    localMode=false;loading=false;publish(true)
+    function failed(type){
+      if(serial!==token)return
+      // A broken or inaccessible system service must not discard the current sentence.
+      if(local&&!selected&&!['not-allowed','audio-busy','interrupted','canceled'].includes(type)){
+        abort();localMode=true;say()
+      }else fail(type)
+    }
     try{
-      const list=voices()
-      const v=list.find(v=>v.voiceURI===preferences.voice)||list.find(v=>v.default)||list.find(v=>v.localService)||list[0]
-      const u=utterance=new window.SpeechSynthesisUtterance(cues[position].text)
+      const v=selected||list.find(v=>v.default)||list.find(v=>v.localService)||list[0]
+      const u=utterance=new window.SpeechSynthesisUtterance(text)
       u.lang=v?.lang||'ja-JP'
       if(v)u.voice=v
-      u.rate=preferences.rate
-      const watch=ms=>{
-        clearTimeout(timer)
-        timer=setTimeout(()=>{if(serial===token)fail('timeout')},ms)
-      }
-      u.onstart=()=>{if(serial===token)watch(Math.max(42000,u.text.length*850/preferences.rate))}
-      u.onend=()=>{
-        if(serial!==token)return
-        clearTimeout(timer);utterance=null
-        move(1)
-      }
-      u.onerror=e=>{if(serial===token)fail(e.error)}
-      watch(20000)
+      u.rate=rate
+      u.onstart=()=>begin()
+      u.onend=end
+      u.onerror=e=>failed(e.error)
+      watch(20000,()=>failed('timeout'))
       if(synth.paused)synth.resume()
       synth.speak(u)
-    }catch{fail('synthesis-failed')}
+    }catch{failed('synthesis-failed')}
   }
   function start(config){
     if(!byId.has(config.id))return
     abort()
+    started=false;localMode=false
     request={id:config.id,scope:config.scope||'one',mode:config.mode==='simple'?'simple':'full',refs:config.refs??preferences.refs}
     queue=playlist(request.id,request.scope)
     at=Number.isInteger(config.at)&&queue[config.at]?config.at:0
@@ -159,6 +271,7 @@ function create({receive,read,save}){
     else{abort();say()}
   }
   function configure(patch){
+    if('voice' in patch)localMode=false
     Object.assign(preferences,patch)
     save('speech',preferences)
     if(status==='playing'&&('rate' in patch||'voice' in patch)){abort();say()}
@@ -176,7 +289,7 @@ function create({receive,read,save}){
     if(status==='playing')say()
     else{persist();publish(true)}
   }
-  return {available,voices,preferences,current,start,stop,toggle,configure,seek,chapter,move:n=>move(n,true)}
+  return {available,builtIn:local?localID:null,voices,preferences,current,start,stop,toggle,configure,seek,chapter,move:n=>move(n,true)}
 }
 window.spoken={pronounce,markup,script,playlist,create,rates}
 })()
