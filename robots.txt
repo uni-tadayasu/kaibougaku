@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /kaibougaku/
+Sitemap: https://uni-tadayasu.github.io/kaibougaku/sitemap.xml

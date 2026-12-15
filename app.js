@@ -3,17 +3,12 @@
 const $ = (s, el=document) => el.querySelector(s)
 const $$ = (s, el=document) => [...el.querySelectorAll(s)]
 const {atlas, sources, guides, bodyIcons} = window
-const byId = new Map([...atlas,...guides].map(m=>[m.id,m]))
+const {book,spoken,summaries}=window
+const {regions,groups,byId,citations,esc,root,address}=book
 const byName = new Map(atlas.map(m=>[m.name,m]))
-const citations = new Map(sources.map(s=>[s.url,s]))
-const regions = {
-  head:'頭部・顔面', neck:'頸部', shoulder:'肩・肩甲帯', back:'背部・腰部',
-  chest:'胸部・呼吸', core:'腹部・骨盤底', arm:'上腕・前腕', hand:'手・手指',
-  hip:'股関節・殿部', thigh:'大腿・膝', leg:'下腿・足関節', foot:'足部・足趾'
-}
+const {markup}=spoken
 const regionNames=Object.keys(regions)
 const muscles = Object.fromEntries(regionNames.map(r=>[r,atlas.filter(m=>m.region===r)]))
-const groups={atlas:'筋肉図鑑',fascia:'筋膜',trigger:'トリガーポイント',basics:'基礎と安全'}
 const subgroups={fascia:'FASCIA',trigger:'TRIGGER POINTS',basics:'FUNDAMENTALS'}
 const groupIcons={atlas:'book',fascia:'layers',trigger:'target',basics:'shield'}
 const fields = {
@@ -23,6 +18,10 @@ const fields = {
 }
 const tabs={basic:'基本解剖',layer:'筋膜・触察',point:'トリガー'}
 const icons={
+  sound:'M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14',
+  play:'M6 4 20 12 6 20Z',pause:'M7 5h3v14H7zM15 5h3v14h-3z',
+  prev:'M5 5v14M19 5 9 12l10 7z',next:'M19 5v14M5 5l10 7L5 19z',
+  settings:'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M12 6a2 2 0 1 0-4 0 2 2 0 1 0 4 0M17 12a2 2 0 1 0-4 0 2 2 0 1 0 4 0M10 18a2 2 0 1 0-4 0 2 2 0 1 0 4 0',
   book:'M12 6c-3-2-6-2.5-10-2v15c4-.5 7 0 10 2 3-2 6-2.5 10-2V4c-4-.5-7 0-10 2v15',
   layers:'m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',
   target:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
@@ -48,7 +47,6 @@ const icons={
 }
 const icon=(id,size=20)=>`<svg class="ico ${id}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[id]}"/></svg>`
 const btn=(id,label,ico,cls='',size=19)=>`<button type="button" class="icon-btn ${cls}" data-action="${id}" title="${label}" aria-label="${label}">${icon(ico,size)}</button>`
-const esc=text=>String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const read=(key,def)=>{try{return JSON.parse(localStorage.getItem('kaibo.'+key))??def}catch{return def}}
 const save=(key,value)=>{try{localStorage.setItem('kaibo.'+key,JSON.stringify(value));return true}catch{return false}}
 const saved=new Set([].concat(read('bookmarks',[])).filter(id=>byId.has(id)))
@@ -62,20 +60,26 @@ const chapters=g=>guides.filter(x=>x.group===g)
 const bookmark=(id)=>`<button data-action="save" data-item="${id}" class="icon-btn mark" aria-pressed="${saved.has(id)}" aria-label="${saved.has(id)?'しおりを外す':'しおりを追加'}" title="${saved.has(id)?'しおりを外す':'しおりを追加'}">${icon('bookmark',21)}</button>`
 const notice=t=>{clearTimeout(noteTimer);const n=$('#notice');n.innerText=t;n.classList.add('show');noteTimer=setTimeout(()=>n.classList.remove('show'),2200)}
 function route() {
-  const [key,p]=location.hash.slice(1).split('/')
-  if(key==='region' && regionNames.includes(p))return {group:'atlas',region:p,list:true}
+  const [key,p]=book.resolve(location.href)
+  if(key.startsWith('region/'))return {group:'atlas',region:key.slice(7),list:true}
   const item=byId.get(key)||byId.get('trapezius')
   if(item.group)return {group:item.group,item}
-  return {group:'atlas',region:item.region,item,tab:Object.hasOwn(tabs,p)?p:'basic',home:!key||key==='map'}
+  return {group:'atlas',region:item.region,item,tab:Object.hasOwn(tabs,p)?p:'basic',home:key==='map'}
+}
+function visit(dest,automatic=false){
+  if(!automatic&&reader.current().status!=='idle')reader.stop()
+  if(dest!==location.href)history[automatic?'replaceState':'pushState']({},'',dest)
+  render(automatic)
 }
 function header(){
-  $('#header').innerHTML=`<a href="#map" class="brand"><img width="39" height="39" src="mark.svg" alt="">解剖学全書</a>
-  <nav aria-label="全書の章">${Object.entries(groups).map(([key,label])=>`<a href="#${key==='atlas'?(mobile.matches?'map':prevRoute):chapters(key)[0].id}" ${key===state.group?'aria-current="page"':''}>${icon(groupIcons[key],19)}${label}</a>`).join('')}</nav>
+  $('#header').innerHTML=`<a href="${address('map')}" class="brand"><img width="39" height="39" src="${root}assets/icon-192.png" alt="">解剖学全書</a>
+  <nav aria-label="全書の章">${Object.entries(groups).map(([key,label])=>`<a href="${address(key==='atlas'?(mobile.matches?'map':prevRoute):chapters(key)[0].id)}" ${key===state.group?'aria-current="page"':''}>${icon(groupIcons[key],19)}${label}</a>`).join('')}</nav>
   <div class="tools"><button data-action="search" class="top-search" aria-label="全書を検索">${icon('search',19)}<span>筋肉・用語を検索</span><kbd>/</kbd></button>
-  <button class="top-save" data-action="saved" aria-label="しおり一覧">${icon('bookmark',21)}<span>しおり</span><b id="bmDot" ${saved.size?'':'hidden'}></b></button>
+  <button class="top-speak" data-action="listen" aria-label="読み上げ設定" title="読み上げ設定">${icon('sound',21)}<span>読み上げ</span></button>
+  <button class="top-save"  data-action="saved" aria-label="しおり一覧">${icon('bookmark',21)}<span>しおり</span><b id="bmDot" ${saved.size?'':'hidden'}></b></button>
   <button data-action="text" class="text-size" title="文字サイズ" aria-label="文字サイズ">${icon('font',22)}</button></div>`
 }
-const regionButtons=()=>regionNames.map(r=>`<a href="#region/${r}" class="region ${state.region===r?'selected':''}" ${state.region===r?'aria-current="true"':''}><i aria-hidden="true">${bodyIcons[r]}</i><span>${regions[r]}</span><small>${muscles[r].length}</small></a>`).join('')
+const regionButtons=()=>regionNames.map(r=>`<a href="${address('region/'+r)}"  class="region ${state.region===r?'selected':''}" ${state.region===r?'aria-current="true"':''}><i aria-hidden="true">${bodyIcons[r]}</i><span>${regions[r]}</span><small>${muscles[r].length}</small></a>`).join('')
 const aboutBtn=()=>`<button class="about-btn" data-action="about">${icon('info',17)}この全書について</button>`
 function sidebar(){
   return `<aside class="side"><div class="side-title">部位から探す</div><nav aria-label="部位別索引">${regionButtons()}</nav>
@@ -100,7 +104,7 @@ const points={
 function mapBody(){
   return `<div class="stage"><div class="anatomy ${side}" role="img" aria-label="全身の${side==='front'?'前':'背'}面イメージ"></div>
     <svg class="leaders" aria-hidden="true" width="100%" height="100%"></svg>
-    ${points[side].map(([r,label,sign,x,y,ty])=>`<a href="#region/${r}" class="label ${state.region===r?'on':''} ${sign===1?'east':'west'}" style="top:${ty}%" aria-label="${regions[r]}の筋肉一覧"><span>${label}</span></a>`).join('')}</div>`
+    ${points[side].map(([r,label,sign,x,y,ty])=>`<a href="${address('region/'+r)}"  class="label ${state.region===r?'on':''} ${sign===1?'east':'west'}" style="top:${ty}%" aria-label="${regions[r]}の筋肉一覧"><span>${label}</span></a>`).join('')}</div>`
 }
 function bodyMap(){
   return `<section class="map" aria-label="人体図から探す">
@@ -120,7 +124,7 @@ function drawMap(){
     const target=labels[i], qx=target.offsetLeft+(sign===1?0:target.offsetWidth),qy=h*ty/100
     const b=px+.48*(qx-px)
     const on=state.region===r
-    return `<g class="${on?'on':''}"><path d="M${qx} ${qy}H${b}L${px} ${py}"/>${on?`<circle class="halo" cx="${px}" cy="${py}" r="11"/>`:''}<circle cx="${px}" cy="${py}" r="${on?5.5:3.9}"/><a href="#region/${r}" tabindex="-1" aria-hidden="true"><circle class="hit" cx="${px}" cy="${py}" r="16"/></a></g>`
+    return `<g class="${on?'on':''}"><path d="M${qx} ${qy}H${b}L${px} ${py}"/>${on?`<circle class="halo" cx="${px}" cy="${py}" r="11"/>`:''}<circle cx="${px}" cy="${py}" r="${on?5.5:3.9}"/><a href="${address('region/'+r)}"  tabindex="-1" aria-hidden="true"><circle class="hit" cx="${px}" cy="${py}" r="16"/></a></g>`
   }).join('')
   positionMap()
 }
@@ -161,15 +165,15 @@ function expandMap(force){
   drawMap()
 }
 
-const linkMuscle=(m,t='basic')=>'#'+m.id+(t==='basic'?'':'/'+t)
-const articleLink=m=>'#'+m.id
+const linkMuscle=(m,t='basic')=>address(m.id,t)
+const articleLink=m=>address(m.id)
 function references(items){
-  return `<details class="refs"><summary>${icon('book',17)}参考文献<span>${items.length}</span>${icon('down',15)}</summary><ol>${items.map(url=>{const src=citations.get(url);return `<li><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(src.title)} ${icon('external',13)}</a><small>${esc(src.publisher)}</small></li>`}).join('')}</ol></details>`
+  return `<details class="refs"><summary>${icon('book',17)}参考文献<span>${items.length}</span>${icon('down',15)}</summary><ol>${items.map((url,i)=>{const src=citations.get(url);return `<li data-ref="${i}"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(src.title)} ${icon('external',13)}</a><small>${esc(src.publisher)}</small></li>`}).join('')}</ol></details>`
 }
 function simpleRow(m){
   return `<a class="option" href="${articleLink(m)}"><div><strong>${m.name}</strong><small>${m.en?esc(m.en):groups[m.group]}</small></div>${m.depth?`<span class="tag">${m.depth}</span>`:''}${icon('right',15)}</a>`
 }
-const backMap=()=>`<a class="backmap" href="#map">${icon('back',17)}人体図へ戻る</a>`
+const backMap=()=>`<a class="backmap" href="${address('map')}">${icon('back',17)}人体図へ戻る</a>`
 function indexPanel(){
   const r=state.region
   return `<div class="region-head">${backMap()}<div class="between"><h1>${regions[r]}</h1><button class="link-btn" data-action="regions">部位を変更${icon('down',14)}</button></div>
@@ -184,10 +188,10 @@ function headerArrows(){
   const {item:m,region:r,tab:t}=state
   const arr=muscles[r],pos=arr.indexOf(m)
   const adjacent=d=>atlas[(atlas.indexOf(m)+d+atlas.length)%atlas.length]
-  return `<div class="article-nav"><a class="crumb" href="#region/${r}">${icon('list',17)}${regions[r]}の筋肉一覧</a>
+  return `<div class="article-nav"><a class="crumb" href="${address('region/'+r)}" >${icon('list',17)}${regions[r]}の筋肉一覧</a>
     <div class="arrows"><a title="前の筋肉　${adjacent(-1).name}" aria-label="前の筋肉 ${adjacent(-1).name}" class="icon-btn" href="${linkMuscle(adjacent(-1),t)}">${icon('left',16)}</a><span>${count(pos,arr.length)}</span><a title="次の筋肉　${adjacent(1).name}" aria-label="次の筋肉 ${adjacent(1).name}" class="icon-btn" href="${linkMuscle(adjacent(1),t)}">${icon('right',16)}</a></div></div>`
 }
-const guideJump=(id,label)=>`<a href="#${id}" class="jump">${icon(groupIcons[byId.get(id).group],19)}<span>${label||byId.get(id).name}</span>${icon('right',16)}</a>`
+const guideJump=(id,label)=>`<a href="${address(id)}" class="jump">${icon(groupIcons[byId.get(id).group],19)}<span>${label||byId.get(id).name}</span>${icon('right',16)}</a>`
 const copyright=()=>`<footer><span>学習用資料です。診断や治療の判断には医療機関での評価が必要です。</span><div>${aboutBtn()}<small>© KASAI SOLUTIONS</small></div></footer>`
 const share=()=>`<button class="link-btn share" data-action="copy">${icon('link',16)}このページのリンクをコピー</button>`
 function muscleArticle(){
@@ -196,14 +200,15 @@ function muscleArticle(){
   const guideId=t==='basic'?'attachments':t==='point'?'definition':({hip:'lateral-thigh',thigh:'lateral-thigh',leg:'plantar',foot:'plantar',arm:'wrist',hand:'wrist',core:'lumbar',back:'lumbar'}[m.region]||'layers')
   return `${backMap()}${headerArrows()}
     <article class="muscle">
-    <div class="title-row"><div><h1 class="${m.name.length>=7?'long':''}">${m.name}</h1><div class="subname"><span>${m.kana}</span><i></i><span lang="en">${esc(m.en)}</span></div></div>${bookmark(m.id)}</div>
-    <div class="tags"><span class="tag">${icon('layers',14)}${m.depth}</span><span class="tag location">${regions[m.region]}</span></div>
+    <div class="title-row" data-read="title-0"><div><h1 class="${m.name.length>=7?'long':''}">${m.name}</h1><div class="subname"><span>${m.kana}</span><i></i><span lang="en" data-read="english-0">${esc(m.en)}</span></div></div>${bookmark(m.id)}</div>
+    <div class="tags" data-reading-heading><span class="tag">${icon('layers',14)}${m.depth}</span><span class="tag location">${regions[m.region]}</span>${audioButton()}</div>
+    ${quick(m)}
     <nav class="tabs" aria-label="解説の切り替え">${Object.entries(tabs).map(([key,name])=>`<a href="${linkMuscle(m,key)}" ${t===key?'aria-current="page"':''}>${name}</a>`).join('')}</nav>
-    <div class="fields">
-    ${fields[t].map(([key,name,ic])=>`<section class="field ${key}"><h2>${icon(ic,20)}${name}</h2><p>${esc(m[key])}</p></section>`).join('')}
-    </div>
+    ${Object.entries(fields).map(([tab,rows])=>`<div class="fields" ${tab===t?'':'hidden'} data-tab="${tab}">
+    ${rows.map(([key,name,ic])=>`<section class="field ${key}"><h2>${icon(ic,20)}${name}</h2><p>${markup(key,m[key])}</p></section>`).join('')}
+    </div>`).join('')}
     ${t==='point'?'<p class="callout">痛みの広がりには個人差があります。図の印は部位の目印で、圧迫する場所を示すものではありません。</p>':''}
-    ${t==='basic'?`<a class="jump highlight" href="#${m.id}/point">${icon('target',20)}<span>${m.name}のトリガーポイント</span>${icon('right',16)}</a>`:''}
+    ${t==='basic'?`<a class="jump highlight" href="${address(m.id,'point')}">${icon('target',20)}<span>${m.name}のトリガーポイント</span>${icon('right',16)}</a>`:''}
     ${t!=='basic'?comparison(t==='layer'?'fascia':'trigger',m.region):''}
     ${guideJump(guideId)}
     ${references(m.refs)}${share()}
@@ -233,7 +238,7 @@ document.addEventListener('change',e=>{
 })
 function toc(){
   const {group:g,item}=state
-  return `<nav class="toc" aria-label="解説の目次">${chapters(g).map((v,i)=>`<a href="#${v.id}" ${v===item?'aria-current="page"':''}><small>${('0'+(i+1)).slice(-2)}</small><span>${v.name}</span></a>`).join('')}</nav>`
+  return `<nav class="toc" aria-label="解説の目次">${chapters(g).map((v,i)=>`<a href="${address(v.id)}" ${v===item?'aria-current="page"':''}><small>${('0'+(i+1)).slice(-2)}</small><span>${v.name}</span></a>`).join('')}</nav>`
 }
 function guidePanel(){
   const {group:g,item:m}=state,arr=chapters(g),index=arr.indexOf(m)
@@ -244,18 +249,21 @@ function guidePanel(){
         <div class="guide-head">
         <button class="mobile-toc" data-action="toc">${icon('list',18)}章の目次</button>
         <div class="eyebrow">${subgroups[g]} <i></i> ${count(index,arr.length)}</div>${bookmark(m.id)}</div>
-        <h1>${m.name}</h1>
-        <p class="lead">${m.lead}</p>
+        <h1 data-read="title-0">${m.name}</h1>
+        <div class="guide-audio">${audioButton()}</div>
+        ${quick(m)}
+        <p class="lead">${markup('lead',m.lead)}</p>
         ${g==='basics'?(m.id==='orientation'?guideJump('safety'):''):comparison(g)}
-        ${m.blocks.map(([h,text])=>`<section class="topic"><h2>${h}</h2><p>${text}</p></section>`).join('')}
+        ${m.blocks.map(([h,text],i)=>`<section class="topic"><h2>${h}</h2><p>${markup('block'+i,text)}</p></section>`).join('')}
         <section class="related"><h2>図鑑で読み比べる</h2><div>${m.related.map(name=>`<a href="${linkMuscle(byName.get(name),g==='trigger'?'point':g==='fascia'?'layer':'basic')}">${name}${icon('right',13)}</a>`).join('')}</div></section>
         ${references(m.refs)}${share()}
-        <a class="next-muscle" href="#${next.id}"><span>次の項目</span>${next.name}${icon('arrow',19)}</a>
+        <a class="next-muscle" href="${address(next.id)}"><span>次の項目</span>${next.name}${icon('arrow',19)}</a>
         ${copyright()}
       </article>
     </div>`
 }
-function render(){
+function render(automatic=false){
+  lastURL=location.href
   resizer.disconnect()
   document.body.classList.remove('expanded')
   $('#header').inert=false
@@ -279,11 +287,16 @@ function render(){
     resizer.observe($('.stage'))
     drawMap()
   }else main.innerHTML=guidePanel()
-  document.title=`${state.home?'筋肉・筋膜・トリガーポイント':state.item?.name||regions[state.region]}｜解剖学全書`
+  book.updateMeta(state.home?'map':state.list?'region/'+state.region:state.item.id)
+  const box=$('.quick')
+  if(box)box.addEventListener('toggle',()=>{if(box.dataset.forced){delete box.dataset.forced;return}if(box.isConnected)save('summaryOpen',box.open)})
   window.scrollTo(0,0)
-  if(previous&&mobile.matches&&!state.home)$('#reading')?.focus({preventScroll:true})
-  if(previous?.region===state.region && previous.tab && state.tab && previous.tab!==state.tab && previous.item===state.item) {
-    $('.tabs [aria-current]')?.focus({preventScroll:true})
+  if(!automatic&&previous&&mobile.matches&&!state.home)$('#reading')?.focus({preventScroll:true})
+  if(!automatic&&previous&&previous.region===state.region && previous.tab && state.tab && previous.tab!==state.tab && previous.item===state.item) {
+    const tabsBar=$('.tabs')
+    tabsBar.querySelector('[aria-current]')?.focus({preventScroll:true})
+    const offset=tabsBar.getBoundingClientRect().top-$('#header').getBoundingClientRect().bottom
+    if(offset>0)(mobile.matches?window:$('#reading')).scrollBy({top:offset,behavior:'instant'})
   }
 }
 
@@ -310,7 +323,7 @@ function norm(s){
 const index=[...atlas,...guides].map(m=>({
   m,names:[m.name,m.kana,m.en].filter(Boolean).map(norm),
   group:norm(m.group?groups[m.group]:regions[m.region]+common[m.region]+m.depth),
-  more:norm(aliasGroups.filter(([k,n])=>n.includes(m.name)).map(([k])=>k).join(' ')),
+  more:norm(summaries[m.id].join(' '))+norm(aliasGroups.filter(([k,n])=>n.includes(m.name)).map(([k])=>k).join(' ')),
   fields:m.group?[['',norm([m.lead,...m.blocks.flat()].join(' '))]]:Object.entries(fields).map(([key,v])=>[key,norm(v.map(([name])=>m[name]).join(' '))])
 }))
 function resultList(term){
@@ -353,11 +366,12 @@ function fontDialog(){
   openDialog('本文の文字サイズ',`<div class="sizes">${['標準','大','特大'].map((x,i)=>`<button aria-pressed="${typeSize===i}" data-action="font" data-size="${i}">${x}</button>`).join('')}</div>`,'size-modal')
 }
 function about(){
-  openDialog('解剖学全書について',`<div class="about-text"><p>マッサージやリラクゼーションに関わる方のための、読む解剖学資料です。全${regionNames.length}部位の筋肉・筋群${atlas.length}項目と、基礎・筋膜・トリガーポイントに関する${guides.length}本の解説を収録しています。</p>
+  openDialog('解剖学全書について',`<div class="about-text"><p>${book.about}</p>
     <h3>人体図と本文の使い方</h3><p>人体図は部位を選ぶためのAI生成イラストです。細部は簡略化されており、印は施術点や筋の正確な位置を示すものではありません。筋の深さや付着部には個人差があります。本文末の参考文献で原資料を確認できます。</p>
     <h3>安全のために</h3><p>学習用の資料であり、医療専門職による監修や個別の診断は行っていません。症状の原因や刺激の適否は、本文や触察だけでは判断できません。</p>
     ${guideJump('safety')}${guideJump('consent')}
-    <h3>設定としおり</h3><p>しおりと文字サイズはお使いのブラウザに保存します。閲覧データを消去すると初期状態に戻ります。</p><p class="small-print">© KASAI SOLUTIONS</p></div>`,'about-modal')
+    <h3>音声で学ぶ</h3><p>「全文を聞く」は筋肉の全タブの解説や各章の本文を読みます。読み上げ設定から要約、章単位、全書の連続再生、参考文献の有無を選べます。読み上げには端末やブラウザの日本語音声と用語辞書を使います。専門用語や英語名の発音は音声によって異なります。</p>
+    <h3>設定としおり</h3><p>しおり、文字サイズ、読み上げの設定と再生位置はお使いのブラウザに保存します。閲覧データを消去すると初期状態に戻ります。</p><p class="small-print">© KASAI SOLUTIONS</p></div>`,'about-modal')
 }
 function toggle(id){
   if(saved.has(id))saved.delete(id)
@@ -373,13 +387,25 @@ function toggle(id){
   else notice(!stored?'保存はこのページを開いている間のみ有効です':saved.has(id)?'しおりに追加しました':'しおりを外しました')
 }
 async function copyAddress(){
-  const url=location.href.split('#')[0]+(state.item.group?articleLink(state.item):linkMuscle(state.item,state.tab))
+  const url=(state.item.group?articleLink(state.item):linkMuscle(state.item,state.tab))
   try{await navigator.clipboard.writeText(url);notice('リンクをコピーしました')}
   catch{openDialog('ページのリンク',`<input class="copy" readonly value="${esc(url)}">`,'copy-modal');$('.copy').select()}
 }
 function action(id,el){
   switch(id){
     case 'save':return toggle(el.dataset.item)
+    case 'listen':return audioSettings()
+    case 'full':case 'simple':return playArticle(id)
+    case 'audio-start':return startSettings()
+    case 'audio-resume':return resumeLast()
+    case 'audio-pause':return reader.toggle()
+    case 'audio-end':return reader.stop()
+    case 'audio-back':return reader.move(-1)
+    case 'audio-next':return reader.move(1)
+    case 'audio-prev-chapter':return reader.chapter(-1)
+    case 'audio-next-chapter':return reader.chapter(1)
+    case 'audio-follow':return reader.configure({follow:!reader.preferences.follow})
+    case 'audio-home':return focusSpeech(reader.current(),true)
     case 'search':return searchDialog()
     case 'compare':return showComparison(el.dataset.group,el.dataset.region)
     case 'saved':return showSaved()
@@ -409,13 +435,13 @@ function action(id,el){
 }
 document.addEventListener('click',e=>{
   const el=e.target.closest('[data-action]')
-  const a=e.target.closest('a[href^="#"]')
+  const a=e.target.closest('a[href]')
   if(el)action(el.dataset.action,el)
-  if(a&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey){
+  if(a&&!a.hasAttribute('target')&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey){
     if(a.id==='skip'){e.preventDefault();$('#reading').focus();return}
     if(modal.open)modal.close()
     const dest=a.getAttribute('href')
-    if(dest===location.hash){e.preventDefault();render()}
+    if(dest.startsWith(root)){e.preventDefault();visit(dest)}
   }
   if(e.target===modal){
     const r=modal.getBoundingClientRect()
@@ -443,7 +469,15 @@ main.addEventListener('pointermove',e=>{
   offset={x:e.clientX-dragging.x,y:e.clientY-dragging.y};positionMap()
 })
 for(const ev of ['pointerup','pointercancel','lostpointercapture'])main.addEventListener(ev,()=>dragging=null)
-window.addEventListener('hashchange',render)
+let lastURL=location.href
+function historyChange(){
+  if(lastURL===location.href)return
+  if(reader.current().status!=='idle')reader.stop()
+  render()
+}
+window.addEventListener('popstate',historyChange)
+window.addEventListener('hashchange',historyChange)
+window.addEventListener('pagehide',()=>reader.stop())
 mobile.addEventListener('change',header)
 window.addEventListener('storage',e=>{
   if(e.key==='kaibo.bookmarks'){
@@ -454,5 +488,159 @@ window.addEventListener('storage',e=>{
     if(modal.open&&modal.classList.contains('saved-modal'))showSaved()
   }
 })
+
+const player=$('#player')
+const reader=spoken.create({receive:updatePlayer,read,save})
+function audioButton(){
+  return `<div class="audio-launch"><button class="full-audio" data-action="full">${icon('play',15)}全文を聞く</button><button class="audio-more" data-action="listen" aria-label="再生範囲や速度を設定" title="再生範囲や速度を設定">${icon('settings',17)}</button></div>`
+}
+function quick(m){
+  return `<div class="brief"><details class="quick" ${read('summaryOpen',true)?'open':''}>
+     <summary>${icon('down',16)}かんたん要約</summary>
+     <ol>${summaries[m.id].map((s,i)=>`<li><b>${m.group?String(i+1).padStart(2,'0'):['働き','周り','注意'][i]}</b><p>${markup('sum'+i,s)}</p></li>`).join('')}</ol>
+  </details><button class="short-audio" data-action="simple">${icon('sound',16)}要約を聞く</button></div>`
+}
+function playArticle(mode){
+  const current=reader.current()
+  if(current.status!=='idle'&&current.request.mode===mode&&state.item===current.m){reader.toggle();return}
+  reader.start({id:state.item.id,mode,scope:'one'})
+}
+function rateOptions(){
+  return spoken.rates.map(n=>`<option value="${n}" ${n===reader.preferences.rate?'selected':''}>${n}倍</option>`).join('')
+}
+function voiceOptions(){
+  return '<option value="">日本語・自動選択</option>'+reader.voices().map(v=>`<option value="${esc(v.voiceURI)}" ${v.voiceURI===reader.preferences.voice?'selected':''}>${esc(v.name)}</option>`).join('')
+}
+function audioSettings(){
+  const now=reader.current()
+  const m=now.m||state.item||muscles[state.region][0]
+  const prev=read('resume',null)
+  const group=m.group?groups[m.group]:regions[m.region]
+  const {follow,refs}=reader.preferences
+  const request=now.request||{id:m.id,scope:state.list?'section':'one',mode:'full'}
+  const pos=book.all.indexOf(m)
+  const plan={one:'この記事のみ',section:group+'を最初から（'+spoken.playlist(m.id,'section').length+'項目）',onward:'ここから最後まで（'+(book.all.length-pos)+'項目）',book:'全書を最初から（全'+book.all.length+'項目）'}
+  const last=prev&&byId.has(prev.id)&&spoken.playlist(prev.id,prev.scope)[prev.at]
+  openDialog('読み上げ設定',`<div id="audio-options" data-id="${m.id}">
+    ${last&&now.status==='idle'?`<button class="resume" data-action="audio-resume">${icon('play',14)}<span>前回の続きから再生<small>${esc(last.name)} ／ ${prev.mode==='full'?'全文':'要約'}</small></span>${icon('right',16)}</button>`:''}
+    <p class="audio-article">${icon('book',17)}${esc(m.name)}</p>
+    <fieldset><legend>読み上げる内容</legend><div class="audio-mode">${['full','simple'].map(mode=>`<label><input type="radio" name="mode" value="${mode}" ${mode===request.mode?'checked':''}><span>${mode==='simple'?'かんたん要約':'全文'}</span></label>`).join('')}</div></fieldset>
+    <label class="sound-input">再生範囲<select id="scope">${Object.entries(plan).map(([k,title])=>`<option value="${k}" ${request.scope===k?'selected':''}>${title}</option>`).join('')}</select></label>
+    <div class="audio-grid"><label class="sound-input">速度<select id="speed">${rateOptions()}</select></label>
+    <label class="sound-input">読み上げ音声<select id="voices">${voiceOptions()}</select></label></div>
+    <label class="check"><input type="checkbox" id="follow" ${follow?'checked':''}>読んでいるところまで自動でスクロール</label>
+    <label class="check"><input type="checkbox" id="readrefs" ${refs?'checked':''} ${request.mode==='simple'?'disabled':''}>全文に参考文献の題名・出典を含める</label>
+    <p class="small-print">全書は基礎と安全、筋膜、トリガーポイント、筋肉図鑑の順です。音声は端末やブラウザの日本語読み上げ機能を使います。</p>
+    ${reader.available?'':'<p class="voice-error">この環境では音声読み上げが利用できません。</p>'}
+    <button class="start-audio" data-action="audio-start" ${reader.available?'':'disabled'}>${icon('play',18)}${now.status!=='idle'?'選んだ範囲の先頭から再生':'読み上げを開始'}</button>
+  </div>`,'audio-settings')
+}
+function startSettings(){
+  const id=$('#audio-options').dataset.id
+  const mode=$('input[name=mode]:checked').value
+  const scope=$('#scope').value
+  if(reader.current().status!=='idle')reader.stop()
+  reader.configure({rate:Number($('#speed').value),voice:$('#voices').value,follow:$('#follow').checked,refs:$('#readrefs').checked})
+  modal.close()
+  reader.start({id,scope,mode})
+}
+function resumeLast(){
+  const latest=read('resume',null)
+  modal.close()
+  if(latest&&byId.has(latest.id))reader.start(latest)
+}
+if(reader.available)window.speechSynthesis.addEventListener?.('voiceschanged',()=>{
+  const select=$('#voices')
+  if(modal.open&&select){const prev=select.value;select.innerHTML=voiceOptions();if(prev)select.value=prev}
+})
+document.addEventListener('change',e=>{
+  if(e.target.name==='mode')$('#readrefs').disabled=e.target.value==='simple'
+  if(e.target.id==='rate-now')reader.configure({rate:Number(e.target.value)})
+  if(e.target.id==='seek')reader.seek(Number(e.target.value))
+})
+function clearFocus(){
+  for(const el of $$('.speaking'))el.classList.remove('speaking')
+}
+function focusSpeech(s,force=false){
+  if(!s.cue||modal.open||$('.map.wide'))return
+  const follow=reader.preferences.follow||force
+  const {m,cue}=s
+  if(follow&&(state.item!==m||state.home&&mobile.matches||m.region&&state.tab!==cue.tab))visit(address(m.id,cue.tab),true)
+  if(state.item!==m)return
+  const key=cue.key
+  let node
+  if(key.startsWith('sum')){
+    const details=$('.quick')
+    if(details&&!details.open&&follow){details.dataset.forced='true';details.open=true}
+  }
+  if(key.startsWith('ref')){
+    const refs=$('.refs')
+    if(refs&&follow)refs.open=true
+    node=$('[data-ref="'+key.slice(3).split('-')[0]+'"]')
+  }else if(key.startsWith('related'))node=$('.related')
+  else if(key==='title-1')node=$('[data-reading-heading]')
+  else node=$('[data-read="'+key+'"]:not(.fields[hidden] *)')
+  if(!node)return
+  node.classList.add('speaking')
+  if(!follow)return
+  const rect=node.getBoundingClientRect()
+  const top=$('#header').getBoundingClientRect().bottom+10+((node.closest('.fields')&&$('.tabs'))?$('.tabs').offsetHeight:0)
+  const end=player.getBoundingClientRect().top-18
+  if(rect.top<top||rect.bottom>end){
+    const host=mobile.matches?window:$('#reading')
+    const diff=rect.top-(top+Math.max(0,(end-top-rect.height)*0.30))
+    host.scrollBy({top:diff,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})
+  }
+}
+function buildDock(){
+  player.innerHTML=`<div class="player-inner">
+    <button class="track" data-action="audio-home" title="読み上げ中の箇所に移動"><span id="track-name"></span><small id="track-place"></small></button>
+    <div class="transport">
+      ${btn('audio-prev-chapter','前の記事','prev','chapter-btn',17)}
+      ${btn('audio-back','前の文','left','',17)}
+      ${btn('audio-pause','一時停止','pause','pause-btn',17)}
+      ${btn('audio-next','次の文','right','',17)}
+      ${btn('audio-next-chapter','次の記事','next','chapter-btn',17)}
+    </div>
+    <div class="audio-tools"><select id="rate-now" aria-label="読み上げ速度">${rateOptions()}</select>
+    ${btn('audio-follow','自動スクロール','scan','follow-btn',19)}${btn('listen','音声の設定','settings','',19)}${btn('audio-end','読み上げ終了','close','',20)}</div>
+    <input id="seek" type="range" aria-label="記事内の再生位置" min="0" value="0">
+    <div class="voice-error" role="status" hidden></div></div>`
+}
+function updatePlayer(s,move){
+  if(move||s.status==='idle'||s.status==='error')clearFocus()
+  const idle=s.status==='idle'
+  player.hidden=idle
+  document.body.classList.toggle('listening',!idle)
+  if(idle){player.innerHTML='';return}
+  if(!$('#seek'))buildDock()
+  const {m,at,total,position,cue,length,status,request}=s
+  const active=status==='playing'
+  const line=status==='error'?'再生できません':status==='paused'?'一時停止中':request.mode==='simple'?'要約':cue.label||'全文'
+  $('#track-name').textContent=m.name
+  $('#track-place').textContent=`${total>1?(at+1)+' / '+total+'　':''}${line}　${position+1} / ${length}`
+  $('.pause-btn').innerHTML=icon(active?'pause':'play',17)
+  const label=active?'一時停止':status==='error'?'もう一度再生':'再開'
+  $('.pause-btn').title=label;$('.pause-btn').setAttribute('aria-label',label)
+  for(const btn of $$('.chapter-btn'))btn.hidden=total===1
+  $('[data-action="audio-prev-chapter"]').disabled=at===0
+  $('[data-action="audio-next-chapter"]').disabled=at===total-1
+  $('[data-action="audio-back"]').disabled=position===0&&at===0
+  $('[data-action="audio-next"]').disabled=position===length-1&&at===total-1
+  $('.follow-btn').setAttribute('aria-pressed',reader.preferences.follow)
+  const slider=$('#seek')
+  if(!slider.matches(':active')){
+    slider.max=length-1;slider.value=position
+    slider.setAttribute('aria-valuetext',`${length}文中 ${position+1}文目`)
+  }
+  $('#rate-now').value=reader.preferences.rate
+  const warning=$('.voice-error',player)
+  warning.hidden=!s.issue
+  warning.textContent=s.issue
+  if(move)focusSpeech(s)
+}
+modal.addEventListener('close',()=>{const s=reader.current();if(s.status==='playing')focusSpeech(s)})
+
+
 render()
 })()

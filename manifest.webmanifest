@@ -1,0 +1,16 @@
+{
+  "id": "./",
+  "name": "解剖学全書｜筋肉・筋膜・トリガーポイント",
+  "short_name": "解剖学全書",
+  "description": "人体図から筋肉・筋膜・関連痛を学ぶ、要約と音声読み上げ付きの解剖学全書。",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#007970",
+  "background_color": "#ffffff",
+  "icons": [
+    { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}
